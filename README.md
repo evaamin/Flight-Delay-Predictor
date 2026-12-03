@@ -5,6 +5,7 @@ five years of US DOT arrival data (2021–2026).
 
 **Current state: starter.** [app.py](app.py) loads the prepared dataset and shows a sample of it.
 
+Deployed app site: https://flight-delay-predictor-zdt4pe9dtduzuapkfhd85c.streamlit.app/
 
 ## Run it locally
 
