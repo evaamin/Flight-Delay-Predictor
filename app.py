@@ -39,8 +39,8 @@ def load_airport_coordinates():
     )
 
 @st.cache_data(ttl=600)
-def load_current_weather(airport='IND'):
-    current = get_weather(airport)
+def load_current_weather(airport='IND', mode='light'):
+    current = get_weather(airport, mode)
 
     return current
 
@@ -209,22 +209,28 @@ with tab3:
             ].reset_index()
         
         try:
-            current_weather = load_current_weather(airport_weather)
+            current_weather = load_current_weather(airport_weather, MODE)
         except KeyError:
             current_weather = False
         if current_weather:
             weather_label = f'Weather for {labels[airport]}'
             temperature = f'{current_weather['temperature']}°F'
             weather_code = f'{current_weather['weather_code']}'
+            weather_icon = f'{current_weather['weather_icon']}'
         else:
             weather_label = f'No weather data available for {labels[airport]}'
             temperature, weather_code = '--'
+            weather_icon = ''
 
         st.markdown(
-            f'<div class="kpi"><div class="kpi-label">{weather_label}</div>'
+            f'<div class="kpi">'
+            f'<div class="kpi-label">{weather_label}</div>'
             f'<div class="kpi-value">{temperature}</div>'
-            f'<div class="kpi-sub">{weather_code}</div>',
-            unsafe_allow_html=True)
+            f'<div class="kpi-sub">{weather_code}</div>'
+            f'<div class="kpi-icon">{weather_icon}</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
         st.page_link('https://open-meteo.com/',
                     label='Weather Data by Open-Meteo.com')
         
