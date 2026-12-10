@@ -1,11 +1,97 @@
 from io import BytesIO
+
+import matplotlib
+matplotlib.use('Agg')          # no display, and no GUI toolkit to find
+import matplotlib.pyplot as plt
+import pandas as pd
+from matplotlib.colors import LinearSegmentedColormap
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter,landscape
 from reportlab.platypus import SimpleDocTemplate, Paragraph,Table, TableStyle,Spacer,Flowable, PageBreak,Image
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+
 from streamlit import elements
 
-from packages.plot_data import yearly_airline_delays,month_delay_heatmap
+from packages import theme
+from packages.plot_data import df_delays, short_label
+
+
+# The two charts below are drawn with matplotlib rather than reused from
+# plot_data, which builds Plotly figures. Turning a Plotly figure into a PNG
+# needs Kaleido, and Kaleido 1.x drives a real headless Chrome: on Streamlit
+# Cloud that meant apt-installing chromium, which pulls 291 packages including
+# libnss-mdns -- and that rewrites /etc/nsswitch.conf and stalls DNS for
+# ordinary hostnames, which broke every live feed in the app. matplotlib is
+# already a dependency, renders in-process, and costs about 86 MB against
+# Chrome's 1.3 GB. The screen still uses the Plotly versions; these mirror
+# them for print.
+
+def _png(fig):
+    """A matplotlib figure as PNG bytes, closed so nothing accumulates."""
+    buf = BytesIO()
+    fig.savefig(buf, format='png', dpi=150, bbox_inches='tight',
+                facecolor='white')
+    plt.close(fig)
+    buf.seek(0)
+    return buf
+
+
+def delays_over_time_png(summary, top_n=5):
+    """Monthly 15+ minute delays for the leading carriers -- the print twin of
+    plot_data.yearly_airline_delays, same data and the same palette slots."""
+    dated = df_delays.copy()
+    dated['date'] = pd.to_datetime(dated[['year', 'month']].assign(day=1))
+    monthly = (dated.groupby(['date', 'carrier_label'])[['del15']]
+                    .sum().reset_index())
+
+    chosen = [c for c in summary['carrier_label'][:top_n]
+              if not monthly[monthly.carrier_label == c].empty]
+    palette = theme.assign_colors(chosen, theme.carrier_slots(df_delays),
+                                  'light')
+
+    fig, ax = plt.subplots(figsize=(9, 3.6))
+    for carrier in chosen:
+        d = monthly[monthly.carrier_label == carrier]
+        ax.plot(d['date'], d['del15'], linewidth=1.8,
+                color=palette[carrier], label=short_label(carrier))
+    ax.set_title('DELAYS OVER TIME · TOP 5 HERE', fontsize=13,
+                 fontweight='bold', color='#111111', pad=26)
+    ax.legend(loc='upper center', bbox_to_anchor=(0.5, 1.13), ncol=len(chosen),
+              frameon=False, fontsize=8)
+    ax.spines[['top', 'right']].set_visible(False)
+    ax.spines[['left', 'bottom']].set_color('#c3c2b7')
+    ax.grid(axis='y', color='#e1e0d9', linewidth=1)
+    ax.set_axisbelow(True)
+    ax.tick_params(colors='#898781', labelsize=8)
+    ax.yaxis.set_major_formatter(lambda v, _: f'{v:,.0f}')
+    return _png(fig)
+
+
+def weather_heatmap_png():
+    """Weather share of delays by month and year -- the print twin of
+    plot_data.month_delay_heatmap, on the same sequential blue."""
+    d = df_delays.copy()
+    d['weather_ratio'] = d['weather_ct'] / d['del15']
+    monthly = (d.groupby(['year', 'month'])['weather_ratio'].mean()
+                .unstack('month').reindex(columns=range(1, 13)))
+    month_names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+                   'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+    cmap = LinearSegmentedColormap.from_list('seq', theme.sequential('light'))
+    fig, ax = plt.subplots(figsize=(9, 3.4))
+    mesh = ax.imshow(monthly.to_numpy(), aspect='auto', cmap=cmap,
+                     origin='lower')
+    ax.set_xticks(range(12), month_names, fontsize=8)
+    ax.set_yticks(range(len(monthly.index)), monthly.index, fontsize=8)
+    ax.set_xlabel('Month', fontsize=9, color='#52514e')
+    ax.set_ylabel('Year', fontsize=9, color='#52514e')
+    ax.tick_params(colors='#898781')
+    for side in ax.spines.values():
+        side.set_visible(False)
+    bar = fig.colorbar(mesh, ax=ax, fraction=0.03, pad=0.02)
+    bar.ax.tick_params(labelsize=7, colors='#898781')
+    bar.outline.set_visible(False)
+    return _png(fig)
 
  # A custom Flowable to create a rounded card with content.
 class RoundedCard(Flowable):
@@ -290,31 +376,7 @@ def create_pdf(scope,summary, kpi_data,shares):
     elements.append(DelayCausesChart(shares))
     elements.append(Spacer(1, 10))
 # Second: Delays over time
-    fig = yearly_airline_delays(summary)
-
-    fig.update_layout(
-    title=dict(
-        text="<b>DELAYS OVER TIME · TOP 5 HERE</b>",
-        x=0.5,
-        xanchor="center",
-        y=0.95,
-        font=dict(size=25, color="#111111")
-    ),
-    showlegend=True,
-    legend=dict(
-        orientation="h",
-        x=0.5,
-        xanchor="center",
-        y=1.08,
-        yanchor="bottom",
-        font=dict(size=10)
-    ),
-    height=330,
-    margin=dict(l=45, r=20, t=100, b=35)
-)
-
-    chart_image = fig.to_image(format="png")
-    chart = Image(BytesIO(chart_image), width=500, height=220)
+    chart = Image(delays_over_time_png(summary), width=500, height=220)
     elements.append(chart)
     
 
@@ -334,11 +396,7 @@ def create_pdf(scope,summary, kpi_data,shares):
 
     elements.append(Spacer(1, 8))
 
-    fig = month_delay_heatmap()
-
-    chart_image = fig.to_image(format="png")
-
-    heatmap = Image(BytesIO(chart_image), width=500, height=220)
+    heatmap = Image(weather_heatmap_png(), width=500, height=220)
 
     elements.append(heatmap)
     table_data = [
