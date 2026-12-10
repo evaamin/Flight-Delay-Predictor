@@ -121,6 +121,19 @@ def render(mode=None, key='live'):
             else:
                 st.error(f'OpenSky returned HTTP {code}.')
             return
+        except (requests.ConnectTimeout, requests.ConnectionError):
+            # No answer at all, as opposed to a refusal. Locally that is the
+            # network; on a deployed host it is usually the other end
+            # declining the whole address range, which no amount of retrying
+            # or authenticating gets around.
+            st.warning(
+                'Could not open a connection to OpenSky, so the live map has '
+                'nothing to draw. Everything else on this page still works — '
+                'it is the only view that needs a live feed. If this is the '
+                'deployed site and it keeps happening, OpenSky is most likely '
+                'refusing the host rather than being down; it generally works '
+                'from a laptop.')
+            return
         except requests.RequestException as err:
             st.error(f'Could not reach OpenSky ({type(err).__name__}). '
                      'This panel is the one part of the app that needs '
