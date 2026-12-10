@@ -94,7 +94,7 @@ MI_PER_DEG_LON = 69.172      # at the equator; scaled by cos(latitude) below
 
 # --- the feed --------------------------------------------------------------
 
-def fetch_live_flights(bbox=None, timeout=30):
+def fetch_live_flights(bbox=None, timeout=(8, 30)):
     """Current aircraft states over the US, one row per aircraft.
 
     Returns a DataFrame with the raw OpenSky columns plus the derived ones the
@@ -102,6 +102,11 @@ def fetch_live_flights(bbox=None, timeout=30):
     (Climbing/Descending/Level) and flight (the tidied callsign). Raises
     requests.HTTPError on a refusal -- 429 is the one to expect, and it means
     the credit budget is spent, not that something is broken.
+
+    The timeout is a (connect, read) pair rather than one number. Connecting
+    either works in a fraction of a second or never: when a host refuses a
+    whole IP range it drops the packets rather than answering, so a single
+    long timeout just makes the page hang for half a minute before saying so.
     """
     params = dict(bbox or US_BBOX)
     res = requests.get(API, params=params, headers=_auth_header(),
