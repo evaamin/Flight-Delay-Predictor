@@ -8,7 +8,7 @@ layout only. Run with:  streamlit run app.py
 import pandas as pd
 import streamlit as st
 from packages.airport_map import airport_delay_map
-from packages.predict import predict_delay_rate
+from packages.predict import predict_delay_rate, get_lag_delay_rate
 
 from carriers import MONTHS
 from packages import live_panel, theme
@@ -337,23 +337,124 @@ prediction_year = st.number_input(
     step=1
 )
 
+
 if st.button("Predict delay rate"):
 
-    predicted_rate = predict_delay_rate(
-        airport=prediction_airport,
-        carrier=prediction_airline,
-        month=prediction_month,
-        year=int(prediction_year)
+    # Retrieve the previous year's delay rate
+    lag_rate = get_lag_delay_rate(
+        prediction_airport,
+        prediction_airline,
+        prediction_month,
+        int(prediction_year)
     )
 
-    st.metric(
-        "Estimated delay rate",
-        f"{predicted_rate:.1%}"
-    )
+    if lag_rate is None:
 
-    st.info(
-        "This is an experimental estimate of the share of flights "
-        "expected to arrive at least 15 minutes late for the selected "
-        "airport, airline, and month. It is not a prediction for an "
-        "individual flight."
-    )
+        st.warning(
+            "Prediction is unavailable because the "
+            "previous year's delay data is missing "
+            "for this selection."
+        )
+
+    else:
+
+        # Linear regression prediction
+        linear_prediction = predict_delay_rate(
+            airport=prediction_airport,
+            carrier=prediction_airline,
+            month=prediction_month,
+            year=int(prediction_year),
+            model_type="linear"
+        )
+
+        # Random Forest prediction
+        rf_prediction = predict_delay_rate(
+            airport=prediction_airport,
+            carrier=prediction_airline,
+            month=prediction_month,
+            year=int(prediction_year),
+            model_type="random_forest"
+        )
+
+        # Display previous-year delay rate
+        st.caption(
+            f"Previous-year actual delay rate: {lag_rate:.1%}"
+        )
+
+        # Display both predictions side by side
+        pred_col1, pred_col2 = st.columns(2)
+
+        with pred_col1:
+            st.metric(
+                "Weighted Linear Regression",
+                f"{linear_prediction:.1%}"
+            )
+
+        with pred_col2:
+            st.metric(
+                "Random Forest",
+                f"{rf_prediction:.1%}"
+            )
+
+        # Compare predictions
+        difference = abs(
+            linear_prediction - rf_prediction
+        ) * 100
+
+        st.caption(
+            f"Difference between model predictions: "
+            f"{difference:.2f} percentage points."
+        )
+
+        st.info(
+            "Both models estimate monthly flight-delay rates "
+            "using historical data, including the previous "
+            "year's delay rate. These estimates are not "
+            "predictions for individual flights. Estimates "
+            "for historical periods may be fitted values, "
+            "and future estimates have limited validation."
+        )
+
+
+# ---- Model performance comparison ----
+
+st.subheader("Model Performance Comparison")
+
+st.caption(
+    "Both models were trained on historical data through 2024 "
+    "and evaluated on 15,413 observations from 2025. "
+    "All errors are measured in percentage points. "
+    "Lower values indicate better predictive performance."
+)
+
+model_comparison = pd.DataFrame({
+    "Evaluation Metric": [
+        "MAE",
+        "RMSE",
+        "Flight-weighted MAE"
+    ],
+    "Weighted Linear Regression": [
+        6.39,
+        8.43,
+        5.13
+    ],
+    "Random Forest": [
+        6.62,
+        8.64,
+        5.73
+    ]
+})
+
+st.dataframe(
+    model_comparison,
+    hide_index=True,
+    width="stretch"
+)
+
+st.caption(
+    "Weighted linear regression achieved lower prediction "
+    "errors than Random Forest across all three evaluation "
+    "metrics on the 2025 test dataset. The deployed models "
+    "were subsequently retrained using all available "
+    "historical data."
+)
