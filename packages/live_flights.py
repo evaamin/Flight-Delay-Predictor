@@ -27,7 +27,7 @@ import time
 import pandas as pd
 import pydeck as pdk
 import requests
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 from carriers import CARRIERS
 from packages import theme
@@ -277,6 +277,44 @@ def airplane_icon(size=128):
     return 'data:image/png;base64,' + base64.b64encode(buf.getvalue()).decode()
 
 
+# One red for every airport pin. Deeper and more saturated than the palette's
+# own critical red, which the FAA rings use: at mid tone the pin washed out
+# against the pale basemap, and pin and ring were too close to tell apart.
+PIN_COLOR = '#b3121b'
+
+
+@functools.lru_cache(maxsize=1)
+def pin_icon(size=128):
+    """A map pin as a PNG data URI: round head, punched centre, point below.
+
+    Same trick as airplane_icon -- drawn white so deck.gl can tint it through
+    the icon mask, and supersampled because PIL will not antialias a polygon.
+    The punched centre is genuinely transparent, so the basemap shows through
+    it the way a real pin reads.
+    """
+    scale = 4
+    big = size * scale
+    alpha = Image.new('L', (big, big), 0)
+    pen = ImageDraw.Draw(alpha)
+
+    def at(points):
+        return [(x / 100 * big, y / 100 * big) for x, y in points]
+
+    pen.ellipse(at([(22, 6), (78, 62)]), fill=255)              # head
+    pen.polygon(at([(28, 50), (72, 50), (50, 96)]), fill=255)   # tail
+    pen.ellipse(at([(39, 23), (61, 45)]), fill=0)               # punched centre
+
+    alpha = alpha.resize((size, size), Image.LANCZOS)
+    white = Image.new('L', (size, size), 255)
+    buf = io.BytesIO()
+    Image.merge('RGBA', [white, white, white, alpha]).save(
+        buf, format='PNG', optimize=True)
+    return 'data:image/png;base64,' + base64.b64encode(buf.getvalue()).decode()
+
+
+PIN_SIZE = 32
+
+
 def _rgb(hex_color):
     h = hex_color.lstrip('#')
     return [int(h[i:i + 2], 16) for i in (0, 2, 4)]
@@ -318,7 +356,8 @@ def auto_icon_size(count):
 
 
 def flight_deck(df, mode='light', trail_minutes=8, icon_size=None,
-                show_trails=True, region='Lower 48'):
+                show_trails=True, region='Lower 48', alerts=None,
+                airports=None):
     """Live positions as aircraft icons on their heading, each with a trail.
 
     Returns a pydeck Deck for st.pydeck_chart. Colour is the airline's own
@@ -342,18 +381,49 @@ def flight_deck(df, mode='light', trail_minutes=8, icon_size=None,
         'icon': 'plane',
         'color': df['carrier_label'].map(
             lambda c: _rgb(colors.get(c, pal['other']))),
-        'flight': df['flight'],
-        'carrier': df['carrier_label'],
-        'altitude': df['altitude_ft'].map(
-            lambda v: f'{v:,.0f} ft' if pd.notna(v) else 'altitude unknown'),
-        'speed': df['speed_mph'].map(
-            lambda v: f'{v:,.0f} mph' if pd.notna(v) else 'speed unknown'),
-        'vertical': df['vertical'].astype(str),
+        # A deck has one tooltip template for every layer, so each layer fills
+        # the same three fields. They hold plain text, never markup: deck
+        # escapes whatever it substitutes, so a <br/> placed here renders as
+        # the literal characters. The line breaks belong in the template.
+        'title': df['flight'],
+        'line1': df['carrier_label'],
+        'line2': (df['altitude_ft'].map(
+                      lambda v: f'{v:,.0f} ft' if pd.notna(v) else 'altitude unknown')
+                  + ' · ' + df['speed_mph'].map(
+                      lambda v: f'{v:,.0f} mph' if pd.notna(v) else 'speed unknown')
+                  + ' · ' + df['vertical'].astype(str)),
     }) if not df.empty else pd.DataFrame(
-        columns=['lat', 'lon', 'angle', 'icon', 'color', 'flight', 'carrier',
-                 'altitude', 'speed', 'vertical'])
+        columns=['lat', 'lon', 'angle', 'icon', 'color',
+                 'title', 'line1', 'line2'])
 
     layers = []
+
+    # Airports the FAA is currently metering, drawn under the traffic so the
+    # aircraft still read on top. Optional: passing nothing leaves the map
+    # exactly as it was, which is what makes the delay strip removable.
+    if alerts is not None and not alerts.empty:
+        marks = alerts.dropna(subset=['latitude', 'longitude'])
+        if not marks.empty:
+            layers.append(pdk.Layer(
+                'ScatterplotLayer',
+                data=marks.assign(
+                    lat=marks['latitude'].round(4),
+                    lon=marks['longitude'].round(4),
+                    title=marks['airport'],
+                    line1=marks['kind'] + ' · ' + marks['detail'],
+                    line2=(marks['cause'].replace('', 'Cause unlisted')
+                           + marks['trend'].map(
+                               lambda t: f' · {t.lower()}' if t else '')),
+                ),
+                get_position=['lon', 'lat'],
+                get_radius=30,
+                radius_units=pdk.types.String('pixels'),
+                radius_min_pixels=14, radius_max_pixels=40,
+                get_fill_color=_rgb(pal['critical']) + [38],
+                get_line_color=_rgb(pal['critical']) + [220],
+                get_line_width=2, line_width_units=pdk.types.String('pixels'),
+                stroked=True, filled=True, pickable=True,
+            ))
 
     if show_trails and not df.empty:
         trails = trail_points(df, trail_minutes).round(4)
@@ -394,6 +464,37 @@ def flight_deck(df, mode='light', trail_minutes=8, icon_size=None,
         pickable=True,
     ))
 
+    # Airport pins go on last, so they sit above the aircraft rather than
+    # under them. Every pin is identical -- mask off, since a full-colour
+    # sphere has nothing left for deck.gl to tint, and one fixed size because
+    # these say "an airport is here", not how big it is.
+    if airports is not None and not airports.empty:
+        marks = airports.dropna(subset=['latitude', 'longitude']).copy()
+        if not marks.empty:
+            marks['icon'] = 'pin'
+            marks['color'] = [_rgb(PIN_COLOR)] * len(marks)
+            marks['title'] = marks['airport']
+            marks['line1'] = (marks['rate'].map('{:.1%}'.format)
+                              + ' of arrivals late')
+            marks['line2'] = (marks['flights'].map('{:,.0f}'.format)
+                              + ' arrivals on record')
+            layers.append(pdk.Layer(
+                'IconLayer', data=marks[['latitude', 'longitude', 'icon',
+                                         'color', 'title', 'line1', 'line2']],
+                get_icon='icon', get_position=['longitude', 'latitude'],
+                get_color='color', get_size=PIN_SIZE,
+                size_units=pdk.types.String('pixels'),
+                size_scale=1, size_min_pixels=PIN_SIZE,
+                size_max_pixels=PIN_SIZE,
+                icon_atlas=pdk.types.String(pin_icon()),
+                # anchorY at the bottom of the texture puts the needle's tip
+                # on the airport, rather than the sphere floating over it.
+                icon_mapping={'pin': {'x': 0, 'y': 0, 'width': 128,
+                                      'height': 128, 'anchorX': 64,
+                                      'anchorY': 128, 'mask': True}},
+                pickable=True,
+            ))
+
     style = (pdk.map_styles.CARTO_DARK_NO_LABELS if mode == 'dark'
              else pdk.map_styles.CARTO_LIGHT_NO_LABELS)
 
@@ -410,8 +511,9 @@ def flight_deck(df, mode='light', trail_minutes=8, icon_size=None,
             **view, min_zoom=max(view['zoom'] - 0.4, 1.8), max_zoom=10,
             bearing=0, pitch=0),
         tooltip={
-            'html': '<b>{flight}</b><br/>{carrier}'
-                    '<br/>{altitude} &middot; {speed}<br/>{vertical}',
+            # Markup lives here, never in the substituted values: deck
+            # escapes those, so a tag in the data shows up as literal text.
+            'html': '<b>{title}</b><br/>{line1}<br/>{line2}',
             'style': {'backgroundColor': pal['surface'], 'color': pal['ink'],
                       'fontSize': '12px', 'borderRadius': '8px',
                       'fontFamily': theme.FONT},

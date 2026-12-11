@@ -8,6 +8,7 @@ layout only. Run with:  streamlit run app.py
 import pandas as pd
 import streamlit as st
 from packages.airport_map import airport_delay_map
+from packages.predict import predict_delay_rate
 
 from carriers import MONTHS
 from packages import live_panel, theme
@@ -16,6 +17,7 @@ from packages.plot_data import (plot_delay_causes, plot_delay_rates,
 from packages.rank import (METRICS, MIN_FLIGHTS, airport_choices, cause_shares,
                            filter_flights, month_number, rank, summarize)
 from weather import get_weather
+from packages.pdf_report import create_pdf
 
 DATA = 'delays_by_airport_month.parquet'
 
@@ -101,6 +103,10 @@ summary = rank(summarize(sub, floor), sort_by)
 scope = labels[airport] + ('' if month == 'Any' else f' · {month}')
 col = METRICS[sort_by]
 
+
+
+
+
 if summary.empty:
     st.markdown(f'<div class="section">{scope}</div>', unsafe_allow_html=True)
     st.warning('Not enough flights at this airport to compare carriers '
@@ -112,7 +118,35 @@ best, worst = summary.iloc[0], summary.iloc[-1]
 here_rate = sub.del15.sum() / sub.flights.sum()
 national = df.del15.sum() / df.flights.sum()
 gap = here_rate - national
+near = abs(gap) <= 0.0005
 
+# ----KPI Data Dictonary---------------------------------------------------
+kpi_data = {
+    "best_airline": best.carrier_label,
+     "best_rate": reading(col, best[col]),
+    "worst_airline": worst.carrier_label,
+    "worst_rate": reading(col, worst[col]),
+    "delay_rate": f"{here_rate:.1%}",
+"delay_comparison": (
+    "at the national rate" if near else
+    f"{abs(gap) * 100:.1f} pts {'above' if gap > 0 else 'below'} national"
+),
+"total_flights": f"{sub.flights.sum():,.0f}",
+"carrier_count": len(summary),
+"flight_floor": floor,
+}
+
+
+shares=cause_shares(summary)
+# ---- PDF report -----------------------------------------------------------
+pdf = create_pdf(scope,summary,kpi_data,shares)
+
+st.download_button(
+    label="Download PDF Report",
+    data=pdf,
+    file_name="flight_delay_report.pdf",
+    mime="application/pdf"
+)
 st.markdown(f'<div class="section">{scope}</div>', unsafe_allow_html=True)
 k1, k2, k3, k4 = st.columns(4)
 with k1:
@@ -290,3 +324,99 @@ with tab4:
     Rankings reflect historical airline performance and should not
     be considered a guarantee of future flight reliability.
     """)
+# ---- Flight Delay Prediction Faezeh --------------------------------------------
+
+st.subheader("Flight Delay Prediction")
+
+st.caption(
+    "Estimate the percentage of flights arriving at least "
+    "15 minutes late, based on historical flight patterns."
+)
+
+# Use airport and airline codes from the dataset
+airport_options = sorted(df["airport"].dropna().unique())
+
+prediction_airport = st.selectbox(
+    "Select airport",
+    airport_options,
+    key="prediction_airport"
+)
+
+available_airlines = (
+    df.loc[df["airport"] == prediction_airport,
+           ["carrier", "carrier_label"]]
+    .drop_duplicates()
+    .sort_values("carrier_label")
+)
+
+airline_labels = dict(zip(
+    available_airlines["carrier"],
+    available_airlines["carrier_label"]
+))
+
+prediction_airline = st.selectbox(
+    "Select airline",
+    list(airline_labels),
+    format_func=lambda code: airline_labels[code],
+    key="prediction_airline"
+)
+
+prediction_month = st.selectbox(
+    "Select month",
+    list(range(1, 13)),
+    format_func=lambda m: MONTHS[m - 1],
+    key="prediction_month"
+)
+
+prediction_year = st.number_input(
+    "Prediction year",
+    min_value=2021,
+    max_value=2027,
+    value=2026,
+    step=1
+)
+
+selected_flights = df.loc[
+    (df["airport"] == prediction_airport)
+    & (df["carrier"] == prediction_airline)
+    & (df["month"] == prediction_month)
+    & (df["year"] == int(prediction_year)),
+    "flights"
+]
+
+if selected_flights.empty:
+    st.warning(
+        "No flight-count data is available for this exact selection. "
+        "The estimate is not supported by 50 or more observed flights "
+        "for this airport, carrier, month, and year."
+    )
+else:
+    flight_count = selected_flights.sum()
+    if flight_count < 50:
+        st.warning(
+            f"Only {flight_count:,.0f} flights were recorded for this "
+            "airport, carrier, month, and year. Training observations "
+            "with fewer than 50 flights were excluded, so this estimate "
+            "has limited direct support for the selected combination."
+        )
+
+if st.button("Predict delay rate"):
+
+    predicted_rate = predict_delay_rate(
+        airport=prediction_airport,
+        carrier=prediction_airline,
+        month=prediction_month,
+        year=int(prediction_year)
+    )
+
+    st.metric(
+        "Estimated delay rate",
+        f"{predicted_rate:.1%}"
+    )
+
+    st.info(
+        "This is an experimental estimate of the share of flights "
+        "expected to arrive at least 15 minutes late for the selected "
+        "airport, airline, and month. It is not a prediction for an "
+        "individual flight."
+    )

@@ -9,7 +9,7 @@ import time
 import requests
 import streamlit as st
 
-from packages import live_flights, theme
+from packages import delay_now, live_flights, theme
 
 REFRESH = {'30 seconds': 30, '1 minute': 60, '5 minutes': 300, 'Off': None}
 
@@ -24,6 +24,7 @@ SHOW_OTHER_DEFAULT = False
 # under you; the picker reaches the rest.
 DEFAULT_AIRLINES = ['American Airlines', 'Delta Air Lines', 'United Airlines',
                     'Southwest Airlines', 'Alaska Airlines', 'JetBlue Airways']
+
 
 
 @st.cache_data(ttl=25, show_spinner=False)
@@ -88,6 +89,13 @@ def render(mode=None, key='live'):
             key=f'{key}_other',
             help='Roughly two thirds of what is flying. Revealing, but it '
                  'crowds the airlines this app ranks.')
+        # Airport pins. Part of the removable delay strip -- drop this with
+        # the delay_now lines below.
+        show_regional = st.checkbox(
+            'Include regional airports', value=False, key=f'{key}_regional',
+            help='Major airports are the 29 the FAA calls large hubs, which '
+                 'take 1% or more of national arrivals each. The other ~350 '
+                 'are a tenth of the traffic and most of the clutter.')
 
     interval = REFRESH[every]
 
@@ -144,7 +152,9 @@ def render(mode=None, key='live'):
         else:
             st.pydeck_chart(
                 live_flights.flight_deck(view, mode, trail_minutes=trail,
-                                         show_trails=bool(trail), region=region),
+                                         show_trails=bool(trail), region=region,
+                                         alerts=delay_now.map_alerts(df),
+                                         airports=delay_now.airport_marks(show_regional)),
                 height=620,
             )
             trail_note = (
@@ -158,6 +168,11 @@ def render(mode=None, key='live'):
                 f' · {trail_note}Positions from the '
                 '<a href="https://opensky-network.org/">OpenSky Network</a>.</div>',
                 unsafe_allow_html=True)
+
+        # --- FAA delay strip (removable: delete these two lines and
+        # packages/delay_now.py + packages/faa_status.py) -------------------
+        st.write('')
+        delay_now.render(df, mode)
 
         st.write('')
         stats = live_flights.summarize_traffic(df)
