@@ -169,6 +169,7 @@ def css(mode='light'):
 
   /* KPI tile: the number IS the chart */
   .kpi {{
+    position: relative;
     background: {p['surface']};
     border: 1px solid {p['border']};
     border-radius: 14px;
@@ -190,6 +191,17 @@ def css(mode='light'):
     font: 600 .75rem/1 {FONT}; padding: .22rem .5rem;
     border-radius: 999px; margin-top: .5rem;
   }}
+  .kpi-icon {{
+    position: absolute;
+    left: 8rem;
+    top: 60%;
+    transform: translateY(-50%);
+  }}
+
+  .kpi-icon svg {{
+    width: 2.5rem;
+    height: 2.5rem;
+    }}
   .tag-good {{ color: {p['good']}; background: color-mix(in srgb, {p['good']} 12%, transparent); }}
   .tag-bad  {{ color: {p['critical']}; background: color-mix(in srgb, {p['critical']} 12%, transparent); }}
 

@@ -163,28 +163,34 @@ def yearly_airline_delays(summary, mode='light', top_n=5):
 def month_delay_heatmap(mode='light'):
     colorscale = theme.sequential(mode)
 
-    months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-              'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
     df = df_delays.copy()
     df['weather_ratio'] = df['weather_ct'] / df['del15']
-    fig = go.Figure(go.Histogram2d(
-        x=df['month'],
-        y=df['year'],
-        z=df['weather_ratio'],
-        histfunc='avg',
-        colorscale=colorscale
-    ), layout=go.Layout(
-        hovermode='x unified',
-        xaxis=dict(
-            title_text='Month',
-            unifiedhovertitle=dict(
-                text='<b>%{x}</b>'
-            )
+    
+    monthly = (
+        df.groupby(['year', 'month'])['weather_ratio']
+          .mean()
+          .unstack('month')
+          .reindex(columns=range(1, 13))
+    )
+    month_names = [
+        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ]
+
+    fig = go.Figure(go.Heatmap(
+        x=month_names,
+        y=monthly.index,
+        z=monthly.to_numpy(),
+        colorscale=colorscale,
+        hovertemplate=(
+            'Month: %{x}<br>Year: %{y}'
+            '<br>Average weather ratio: %{z:.2f}<extra></extra>'
         ),
-        yaxis=dict(
-            title_text='Year'
-        )
     ))
+    fig.update_layout(
+        xaxis_title='Month',
+        yaxis_title='Year',
+    )
     theme.apply_layout(fig, mode, height=300)
 
     return fig
