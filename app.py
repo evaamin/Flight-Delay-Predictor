@@ -17,6 +17,7 @@ from packages.plot_data import (plot_delay_causes, plot_delay_rates,
 from packages.rank import (METRICS, MIN_FLIGHTS, airport_choices, cause_shares,
                            filter_flights, month_number, rank, summarize)
 from weather import get_weather
+from packages.pdf_report import create_pdf
 
 DATA = 'delays_by_airport_month.parquet'
 
@@ -102,6 +103,10 @@ summary = rank(summarize(sub, floor), sort_by)
 scope = labels[airport] + ('' if month == 'Any' else f' · {month}')
 col = METRICS[sort_by]
 
+
+
+
+
 if summary.empty:
     st.markdown(f'<div class="section">{scope}</div>', unsafe_allow_html=True)
     st.warning('Not enough flights at this airport to compare carriers '
@@ -113,7 +118,38 @@ best, worst = summary.iloc[0], summary.iloc[-1]
 here_rate = sub.del15.sum() / sub.flights.sum()
 national = df.del15.sum() / df.flights.sum()
 gap = here_rate - national
+near = abs(gap) <= 0.0005
 
+# ----KPI Data Dictonary---------------------------------------------------
+kpi_data = {
+    "best_airline": best.carrier_label,
+     "best_rate": reading(col, best[col]),
+    "worst_airline": worst.carrier_label,
+    "worst_rate": reading(col, worst[col]),
+    "delay_rate": f"{here_rate:.1%}",
+"delay_comparison": (
+    "at the national rate" if near else
+    f"{abs(gap) * 100:.1f} pts {'above' if gap > 0 else 'below'} national"
+),
+"total_flights": f"{sub.flights.sum():,.0f}",
+"carrier_count": len(summary),
+"flight_floor": floor,
+}
+
+
+shares=cause_shares(summary)
+# ---- PDF report -----------------------------------------------------------
+# `data` is a callable, so the report is built when the button is clicked
+# rather than on every rerun. Rendering its charts goes through Kaleido, which
+# drives a headless Chrome and peaks over a gigabyte -- more than Streamlit
+# Cloud's smallest allocation -- and doing that on every page render starved
+# the rest of the app, the live map's own network calls included.
+st.download_button(
+    label="Download PDF Report",
+    data=lambda: create_pdf(scope, summary, kpi_data, shares),
+    file_name="flight_delay_report.pdf",
+    mime="application/pdf"
+)
 st.markdown(f'<div class="section">{scope}</div>', unsafe_allow_html=True)
 k1, k2, k3, k4 = st.columns(4)
 with k1:

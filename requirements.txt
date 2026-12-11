@@ -1,9 +1,13 @@
-streamlit>=1.50
+streamlit>=1.52
 pandas>=2.0
+numpy>=2.0
 pyarrow>=15.0
 matplotlib>=3.8
 seaborn>=0.13
-plotly>=5.0
+plotly>=6.1.1
 requests>=2.31
 pydeck>=0.9
 pillow>=10.0
+scikit-learn>=1.9
+joblib>=1.6
+reportlab>=3.0
