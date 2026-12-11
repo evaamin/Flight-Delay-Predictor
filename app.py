@@ -139,11 +139,14 @@ kpi_data = {
 
 shares=cause_shares(summary)
 # ---- PDF report -----------------------------------------------------------
-pdf = create_pdf(scope,summary,kpi_data,shares)
-
+# `data` is a callable, so the report is built when the button is clicked
+# rather than on every rerun. Rendering its charts goes through Kaleido, which
+# drives a headless Chrome and peaks over a gigabyte -- more than Streamlit
+# Cloud's smallest allocation -- and doing that on every page render starved
+# the rest of the app, the live map's own network calls included.
 st.download_button(
     label="Download PDF Report",
-    data=pdf,
+    data=lambda: create_pdf(scope, summary, kpi_data, shares),
     file_name="flight_delay_report.pdf",
     mime="application/pdf"
 )
