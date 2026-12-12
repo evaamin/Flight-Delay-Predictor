@@ -379,6 +379,30 @@ prediction_year = st.number_input(
     step=1
 )
 
+selected_flights = df.loc[
+    (df["airport"] == prediction_airport)
+    & (df["carrier"] == prediction_airline)
+    & (df["month"] == prediction_month)
+    & (df["year"] == int(prediction_year)),
+    "flights"
+]
+
+if selected_flights.empty:
+    st.warning(
+        "No flight-count data is available for this exact selection. "
+        "The estimate is not supported by 50 or more observed flights "
+        "for this airport, carrier, month, and year."
+    )
+else:
+    flight_count = selected_flights.sum()
+    if flight_count < 50:
+        st.warning(
+            f"Only {flight_count:,.0f} flights were recorded for this "
+            "airport, carrier, month, and year. Training observations "
+            "with fewer than 50 flights were excluded, so this estimate "
+            "has limited direct support for the selected combination."
+        )
+
 if st.button("Predict delay rate"):
 
     predicted_rate = predict_delay_rate(
