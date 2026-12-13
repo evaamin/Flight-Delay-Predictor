@@ -12,6 +12,9 @@ refresh window, so an idle tab costs nothing. LIVE_SOURCE=opensky reads OpenSky
 instead, which works from a laptop but not from Streamlit Community Cloud.
 """
 import streamlit as st
+from dotenv import load_dotenv
+
+load_dotenv()          # same .env as app.py; see .env.example
 
 from packages import live_panel, theme
 
