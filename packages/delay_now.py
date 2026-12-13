@@ -11,6 +11,7 @@ render() in one line, so pulling the feature is deleting two files and that
 line. It loads its own copies of the history and the coordinates through
 Streamlit's cache, which is cheap -- the app has already paid for both.
 """
+import logging
 import math
 
 import pandas as pd
@@ -21,6 +22,8 @@ from packages import faa_status, live_flights
 
 DATA = 'delays_by_airport_month.parquet'
 COORDS = 'airport_coordinates.csv'
+
+logger = logging.getLogger(__name__)
 
 # What counts as "on approach": close in, low, and coming down. Generous
 # enough to catch an aircraft still on the arc, tight enough to exclude
@@ -90,9 +93,13 @@ def build(live):
     if rows.empty:
         return rows, closures, located
 
-    airborne = live[~live['on_ground'].fillna(False)]
-    rows['inbound'] = [len(approaching(airborne, r.latitude, r.longitude))
-                       for r in rows.itertuples()]
+    if live is None:
+        # No live positions (feed unreachable): inbound is unknown, not 0.
+        rows['inbound'] = pd.Series(pd.NA, index=rows.index, dtype='Int64')
+    else:
+        airborne = live[~live['on_ground'].fillna(False)]
+        rows['inbound'] = [len(approaching(airborne, r.latitude, r.longitude))
+                           for r in rows.itertuples()]
     rows['history'] = rows['airport'].map(_history())
     return rows, closures, located
 
@@ -143,20 +150,28 @@ def map_alerts(live):
         rows, _closures, _located = build(live)
         return rows if not rows.empty else None
     except Exception:
+        logger.exception('FAA status feed failed (map rings)')
         return None
 
 
 def render(live, mode='light'):
-    """Draw the strip. Safe to call with any live frame, including an empty one."""
+    """Draw the strip. Safe to call with any live frame, including an empty one.
+
+    Pass live=None when there are no live positions at all (the ADS-B feed
+    down or unreachable): the FAA programmes still show, with "on approach" left blank
+    rather than reported as zero.
+    """
     st.markdown('<div class="section">Delays right now · FAA</div>',
                 unsafe_allow_html=True)
 
     try:
         rows, closures, _ = build(live)
     except requests.RequestException as err:
+        logger.exception('FAA status feed fetch failed')
         st.caption(f'Could not reach the FAA status feed ({type(err).__name__}).')
         return
     except Exception as err:                      # a malformed feed, most likely
+        logger.exception('FAA status feed could not be parsed')
         st.caption(f'Could not read the FAA status feed ({type(err).__name__}).')
         return
 
@@ -181,8 +196,11 @@ def render(live, mode='light'):
         _tile('Weather-driven', f'{weather} of {len(rows)}',
               'the delay cause this app charts')
     with cols[3]:
-        _tile('Aircraft inbound', f"{int(rows['inbound'].sum()):,}",
-              'descending into an affected field')
+        if rows['inbound'].isna().all():
+            _tile('Aircraft inbound', '—', 'no live positions available')
+        else:
+            _tile('Aircraft inbound', f"{int(rows['inbound'].sum()):,}",
+                  'descending into an affected field')
 
     st.write('')
     table = pd.DataFrame({

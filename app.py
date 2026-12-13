@@ -7,6 +7,14 @@ layout only. Run with:  streamlit run app.py
 """
 import pandas as pd
 import streamlit as st
+from dotenv import load_dotenv
+
+# Read .env before importing anything that looks at the environment, so a
+# local checkout picks up credentials without exporting them by hand. The
+# file is gitignored; .env.example documents the format. Missing .env is
+# fine -- every setting in it is optional.
+load_dotenv()
+
 from packages.airport_map import airport_delay_map
 from packages.predict import predict_delay_rate, get_lag_delay_rate
 
@@ -43,7 +51,11 @@ def load_airport_coordinates():
 @st.cache_data(ttl=600)
 def load_current_weather(airport='IND', mode='light'):
     current = get_weather(airport, mode)
-
+    # Only a complete reading counts. get_weather used to return a dict with
+    # just the coordinates on a failed request, and the page indexes
+    # ['temperature'] unguarded.
+    if not current or 'temperature' not in current:
+        return None
     return current
 
 
@@ -256,7 +268,7 @@ with tab3:
             weather_icon = f'{current_weather['weather_icon']}'
         else:
             weather_label = f'No weather data available for {labels[airport]}'
-            temperature, weather_code = '--'
+            temperature = weather_code = '--'
             weather_icon = ''
 
         st.markdown(

@@ -6,14 +6,15 @@ panel and this file cannot drift from it.
 
 Run with:  streamlit run live_map_demo.py
 
-One caution: OpenSky budgets anonymous reads per IP address, not per person --
-about 100 a day for the box this map asks for, shared by everyone behind that
-address. Reads are cached for the refresh window, so an idle tab costs nothing,
-but two copies open on the fastest setting will spend the day in half an hour.
-Registering an API client (OPENSKY_CLIENT_ID / OPENSKY_CLIENT_SECRET) moves the
-budget to the account and raises it tenfold.
+Positions come from the adsb.fi and adsb.lol community networks: a full read
+is a few dozen requests and takes up to a minute, and it is cached for the
+refresh window, so an idle tab costs nothing. LIVE_SOURCE=opensky reads OpenSky
+instead, which works from a laptop but not from Streamlit Community Cloud.
 """
 import streamlit as st
+from dotenv import load_dotenv
+
+load_dotenv()          # same .env as app.py; see .env.example
 
 from packages import live_panel, theme
 

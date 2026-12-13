@@ -1,16 +1,17 @@
-"""Live US air traffic, from the OpenSky Network.
+"""Live US air traffic, from community ADS-B networks.
 
 The only live feed in the project -- every other view draws the historical BTS
-table. A position is whatever OpenSky's volunteer receiver network saw in the
-last few seconds, so coverage is dense over land and thin over water.
+table. A position is whatever volunteer receivers saw in the last few seconds,
+so coverage is dense over land and thin over water.
+
+The default sources are adsb.fi and adsb.lol (fetch_adsb). OpenSky was the
+original source and is still here (fetch_opensky, LIVE_SOURCE=opensky), but
+Streamlit Community Cloud cannot open a connection to it at all -- connections
+from its Google Cloud addresses time out -- so the deployed app cannot use it.
 
 Kept free of Streamlit on purpose, the way weather.py is: the page that shows
-this decides what to cache. That matters here, because OpenSky's anonymous tier
-is metered per IP address -- 400 credits a day, and the box this module reads
-costs 4 a call, so 100 reads before the budget is gone, shared by everyone
-behind that IP. Always read this through a TTL cache. Registering an API
-client (OPENSKY_CLIENT_ID / OPENSKY_CLIENT_SECRET) moves the budget to the
-account and raises it to 4,000 credits, which is what a deployed copy needs.
+this decides what to cache. Always read the feed through a shared TTL cache:
+one full read is a few dozen requests to volunteer-run services.
 
 The map is deck.gl, via pydeck: aircraft-shaped icons turned to their heading,
 over a basemap that pans and zooms. Plotly draws every other chart in this app
@@ -20,6 +21,7 @@ one on a geo axis, so the best it manages is a flat arrow.
 import base64
 import functools
 import io
+import logging
 import math
 import os
 import time
@@ -31,6 +33,8 @@ from PIL import Image, ImageDraw, ImageFilter
 
 from carriers import CARRIERS
 from packages import theme
+
+logger = logging.getLogger(__name__)
 
 API = 'https://opensky-network.org/api/states/all'
 TOKEN_URL = ('https://auth.opensky-network.org/auth/realms/opensky-network'
@@ -94,8 +98,12 @@ MI_PER_DEG_LON = 69.172      # at the equator; scaled by cos(latitude) below
 
 # --- the feed --------------------------------------------------------------
 
-def fetch_live_flights(bbox=None, timeout=(8, 30)):
-    """Current aircraft states over the US, one row per aircraft.
+def fetch_opensky(bbox=None, timeout=(8, 30)):
+    """Current aircraft states over the US from OpenSky, one row per aircraft.
+
+    No longer the default (see fetch_live_flights): Streamlit Community Cloud
+    cannot open a connection to OpenSky at all. Kept for local runs, where it
+    still works, behind LIVE_SOURCE=opensky.
 
     Returns a DataFrame with the raw OpenSky columns plus the derived ones the
     map and the tiles read: altitude_ft, speed_mph, carrier_label, vertical
@@ -117,7 +125,8 @@ def fetch_live_flights(bbox=None, timeout=(8, 30)):
     df = pd.DataFrame(payload.get('states') or [], columns=STATE_COLS)
     if df.empty:
         return df.assign(altitude_ft=[], speed_mph=[], carrier_label=[],
-                         vertical=[], flight=[], heading=[])
+                         vertical=[], flight=[], heading=[], source=[])
+    df['source'] = 'OpenSky'
 
     # A position is the one thing a row cannot do without.
     df = df.dropna(subset=['latitude', 'longitude']).copy()
@@ -142,6 +151,182 @@ def fetch_live_flights(bbox=None, timeout=(8, 30)):
     # would count Canadian and Mexican traffic as US flights.
     df['region'] = _region_of(df)
     return df[df['region'].notna()].reset_index(drop=True)
+
+
+def fetch_live_flights():
+    """Current aircraft over the fifty states, one row per aircraft.
+
+    Reads the community ADS-B networks by default; LIVE_SOURCE=opensky reads
+    OpenSky instead. Either way the frame has the columns the map, the tiles
+    and the delay strip read: latitude, longitude, on_ground, altitude_ft,
+    speed_mph, heading, vertical, flight, carrier_label, region and source.
+    Raises a requests exception when no position could be read at all.
+    """
+    if os.getenv('LIVE_SOURCE', '').strip().lower() == 'opensky':
+        return fetch_opensky()
+    return fetch_adsb()
+
+
+# --- community ADS-B networks ----------------------------------------------
+# adsb.fi and adsb.lol aggregate volunteer receivers, like OpenSky, and serve
+# the same readsb (ADSBexchange v2) JSON. Both are free for personal,
+# non-commercial use; adsb.fi asks to be credited with a link, which the
+# panel's footnote does. Unlike OpenSky they have no "everything in this box"
+# query -- one request is one circle of at most 250 nautical miles -- so the
+# fifty states are read as a few dozen circles, spread over both networks so
+# that neither sees more than one request a second.
+ADSB_SOURCES = {
+    'adsb.fi': dict(
+        url='https://opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/{nm}',
+        home='https://adsb.fi/'),
+    'adsb.lol': dict(
+        url='https://api.adsb.lol/v2/lat/{lat}/lon/{lon}/dist/{nm}',
+        home='https://adsb.lol/'),
+}
+SOURCE_HOMES = {**{k: v['home'] for k, v in ADSB_SOURCES.items()},
+                'OpenSky': 'https://opensky-network.org/'}
+
+CIRCLE_NM = 250
+MIN_GAP_S = 1.05           # per network: adsb.fi allows one request a second
+STALE_S = 60               # positions older than this are dropped
+KT_TO_MPH = 1.15078
+LEVEL_FPM = 295            # +/- 1.5 m/s, the band fetch_opensky calls level
+
+
+def circles(bbox, nm=CIRCLE_NM, margin=0.95):
+    """Centres of circles of radius `nm` that together cover `bbox`.
+
+    Each row of circles covers its own band of latitude: a circle of radius r
+    covers a band of half-height r/sqrt(2) when its neighbours sit that far
+    either side, so rows never have to interlock, and each row's spacing can
+    follow its own latitude (degrees of longitude shrink towards the pole).
+    The spacing is set by the band's equatorward edge, where a degree is
+    widest. `margin` keeps a little overlap in hand.
+    """
+    r = nm * margin / 60.0                    # radius in degrees of latitude
+    h = r / math.sqrt(2)
+    out, lat = [], bbox['lamin'] + h
+    while True:
+        edge = min(abs(lat - h), abs(lat + h))
+        dlon = 2 * h / math.cos(math.radians(edge))
+        width = bbox['lomax'] - bbox['lomin']
+        n = max(1, math.ceil(width / dlon))
+        out += [(round(lat, 2), round(bbox['lomin'] + width * (i + 0.5) / n, 2))
+                for i in range(n)]
+        if lat + h >= bbox['lamax']:
+            return out
+        # The last row is pulled in to sit flush with the top edge.
+        lat = min(lat + 2 * h, bbox['lamax'] - h)
+
+
+def fetch_adsb(regions=None, timeout=(5, 20)):
+    """Aircraft over `regions` (default: all of them) from adsb.fi and adsb.lol.
+
+    The circles alternate between the two networks, each paced to one request
+    a second, and a circle that fails on one network is retried on the other.
+    A circle that fails on both is left out and logged, so a partial outage
+    thins the map rather than blanking it; only when nothing at all came back
+    is the last error raised for the panel to report.
+    """
+    names = list(ADSB_SOURCES)
+    sessions = {n: requests.Session() for n in names}
+    last_call = dict.fromkeys(names, 0.0)
+    centres = [c for name in (regions or REGIONS)
+               for c in circles(REGIONS[name]['bbox'])]
+
+    def get(name, lat, lon):
+        wait = last_call[name] + MIN_GAP_S - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        last_call[name] = time.monotonic()
+        url = ADSB_SOURCES[name]['url'].format(lat=lat, lon=lon, nm=CIRCLE_NM)
+        res = sessions[name].get(url, timeout=timeout)
+        res.raise_for_status()
+        body = res.json()
+        return body.get('ac') or body.get('aircraft') or []
+
+    # A network is benched for the rest of this read when it answers 429 (its
+    # limit is load-dependent, and asking again a second later only adds to
+    # the load) or cannot be reached at all (every further circle would just
+    # wait out another timeout). The other network takes its circles; with
+    # both benched the read stops at once instead of timing out circle by
+    # circle.
+    rows, failed, last_err, benched = [], 0, None, set()
+    for i, (lat, lon) in enumerate(centres):
+        order = [n for n in names[i % 2:] + names[:i % 2] if n not in benched]
+        if not order:
+            failed += len(centres) - i
+            break
+        for name in order:
+            try:
+                rows += [dict(a, source=name) for a in get(name, lat, lon)]
+                break
+            except (requests.RequestException, ValueError) as err:
+                last_err = err
+                code = getattr(getattr(err, 'response', None), 'status_code', None)
+                logger.warning('%s failed for circle (%s, %s): %s %s',
+                               name, lat, lon, type(err).__name__, code or '')
+                if code == 429 or isinstance(
+                        err, (requests.ConnectionError, requests.Timeout)):
+                    benched.add(name)
+                    logger.warning('%s benched for the rest of this read', name)
+        else:
+            failed += 1
+    for s in sessions.values():
+        s.close()
+
+    if failed == len(centres):
+        if isinstance(last_err, requests.RequestException):
+            raise last_err
+        raise requests.RequestException(f'no ADS-B network answered: {last_err!r}')
+    if failed:
+        logger.warning('ADS-B read: %d of %d circles missing', failed, len(centres))
+    return _from_readsb(rows)
+
+
+def _from_readsb(rows):
+    """readsb aircraft records -> the frame the panel reads."""
+    df = pd.DataFrame(rows)
+    cols = ['icao24', 'flight', 'latitude', 'longitude', 'on_ground',
+            'altitude_ft', 'speed_mph', 'heading', 'vertical', 'carrier_label',
+            'source', 'region']
+    if df.empty or 'lat' not in df:
+        return pd.DataFrame(columns=cols)
+
+    df = df.dropna(subset=['lat', 'lon'])
+    if 'seen_pos' in df:
+        df = df[df['seen_pos'].fillna(0) <= STALE_S]
+    # Overlapping circles return the same aircraft more than once; keep its
+    # freshest position. Surface vehicles (category C1/C2) are not aircraft.
+    df = (df.sort_values('seen_pos' if 'seen_pos' in df else 'hex')
+            .drop_duplicates('hex'))
+    if 'category' in df:
+        df = df[~df['category'].isin(['C1', 'C2'])]
+
+    def col(name):
+        return df[name] if name in df else pd.Series(pd.NA, index=df.index)
+
+    out = pd.DataFrame(index=df.index)
+    out['icao24'] = df['hex']
+    out['flight'] = (col('flight').fillna('').astype(str).str.strip()
+                     .replace('', 'unknown'))
+    out['latitude'] = df['lat'].astype(float)
+    out['longitude'] = df['lon'].astype(float)
+    # alt_baro is feet, or the string 'ground' for an aircraft on the surface.
+    baro = col('alt_baro')
+    out['on_ground'] = baro.eq('ground').fillna(False).astype(bool)
+    out['altitude_ft'] = (pd.to_numeric(baro, errors='coerce')
+                          .fillna(pd.to_numeric(col('alt_geom'), errors='coerce')))
+    out['speed_mph'] = pd.to_numeric(col('gs'), errors='coerce') * KT_TO_MPH
+    out['heading'] = pd.to_numeric(col('track'), errors='coerce').fillna(0)
+    rate = (pd.to_numeric(col('baro_rate'), errors='coerce')
+            .fillna(pd.to_numeric(col('geom_rate'), errors='coerce')).fillna(0))
+    out['vertical'] = pd.cut(rate, [-1e9, -LEVEL_FPM, LEVEL_FPM, 1e9],
+                             labels=['Descending', 'Level', 'Climbing'])
+    out['carrier_label'] = out['flight'].map(_airline)
+    out['source'] = df['source']
+    out['region'] = _region_of(out)
+    return out[out['region'].notna()].reset_index(drop=True)
 
 
 def _region_of(df):

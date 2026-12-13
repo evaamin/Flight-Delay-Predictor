@@ -7,8 +7,9 @@ __pycache__/
 .ipynb_checkpoints/
 scratch.ipynb
 
-# Streamlit secrets (never commit these)
+# Secrets and local configuration (never commit these)
 .streamlit/secrets.toml
+.env
 
 # Raw BTS download — regenerate the parquet with prep_data.py instead
 Airline_Delay_Cause.csv
