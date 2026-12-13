@@ -8,6 +8,6 @@ plotly>=6.1.1
 requests>=2.31
 pydeck>=0.9
 pillow>=10.0
-scikit-learn>=1.9
-joblib>=1.6
+scikit-learn==1.9.1
+joblib==1.6.0
 reportlab>=3.0
