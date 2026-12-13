@@ -57,7 +57,7 @@ dependencies.
 | `packages/plot_data.py` | The charts. |
 | `packages/theme.py` | The visual system: palette, carrier colours, Plotly chrome, page CSS. Every colour in the app comes from here. |
 | `packages/airport_map.py` | The historical delay-rate map on Background Charts. |
-| `packages/live_flights.py` | The OpenSky feed, the aircraft and pin icons, and the deck.gl map. No Streamlit import. |
+| `packages/live_flights.py` | The live ADS-B feed (adsb.fi / adsb.lol, OpenSky optional), the aircraft and pin icons, and the deck.gl map. No Streamlit import. |
 | `packages/live_panel.py` | The Live Map tab: controls, tiles, map, refresh. |
 | `packages/faa_status.py` | Parses the FAA's airspace status feed. No Streamlit import. |
 | `packages/delay_now.py` | The "delays right now" strip, joining the FAA feed to live positions and historical rates. |
@@ -87,14 +87,24 @@ month, folds merged carriers into the surviving code (Hawaiian now reports
 under Alaska), and resolves each airport code to its current name.
 `prep_data.py` was built from the Colab notebook we worked on together.
 
-**Live aircraft positions** — the [OpenSky Network](https://opensky-network.org/).
-Anonymous access is metered **per IP address**, not per user: 400 credits a
-day, and the box this app reads costs 4 per call, so about 100 reads a day
-shared by everyone behind that address. A deployed copy will exhaust it
-faster than a laptop. Registering an API client raises it to 4,000 and moves
-the budget to the account — set `OPENSKY_CLIENT_ID` and
-`OPENSKY_CLIENT_SECRET` (OpenSky dropped username/password auth in March
-2026). A spent budget shows a message, not a crash.
+**Live aircraft positions** — the [adsb.fi](https://adsb.fi/) and
+[adsb.lol](https://adsb.lol/) community ADS-B networks, free for personal,
+non-commercial use (adsb.fi asks to be credited with a link, which the map's
+footnote does). Neither has a "whole box" query — one request is a circle of
+at most 250 nautical miles — so the fifty states are read as 68 circles,
+alternated between the two networks at one request a second each: 30–60
+seconds per read. Only the first viewer waits for it: one copy is kept per
+server and shared by every viewer, and refreshes run in a background thread
+while the old positions stay on screen. Auto-refresh is off by default (the
+map keeps its positions until someone presses **Refresh positions**); on a
+2- or 5-minute timer the new read appears at the next tick. A network that rate-limits (429) or cannot be reached is
+dropped for the rest of that read and the other takes its circles.
+
+The app originally read the [OpenSky Network](https://opensky-network.org/),
+and still can: set `LIVE_SOURCE=opensky` (optionally with
+`OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET`). It was replaced because
+Streamlit Community Cloud cannot connect to OpenSky at all — connections from
+its Google Cloud addresses time out — while it still works from a laptop.
 
 **Live delay programmes** — the [FAA National Airspace System status feed](https://nasstatus.faa.gov/).
 Public, no key, XML. Most days it is empty, which is correct: the FAA is not

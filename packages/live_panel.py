@@ -4,6 +4,8 @@ Split from live_flights.py so that module stays importable without Streamlit,
 and split from app.py so the panel is three lines there instead of eighty.
 render() is the whole public surface; app.py and live_map_demo.py both call it.
 """
+import logging
+import threading
 import time
 
 import requests
@@ -11,7 +13,14 @@ import streamlit as st
 
 from packages import delay_now, live_flights, theme
 
-REFRESH = {'30 seconds': 30, '1 minute': 60, '5 minutes': 300, 'Off': None}
+logger = logging.getLogger(__name__)
+
+# A full read of the fifty states is a few dozen requests paced at one a
+# second per network, 30-60 seconds, and it runs in the background (_feed), so
+# a refresh never blocks the map -- but more often than every couple of
+# minutes the background read would never be idle. Off is the default: the
+# map keeps its positions until someone presses Refresh.
+REFRESH = {'Off': None, '2 minutes': 120, '5 minutes': 300}
 
 # Most of the sky is not an airline this app ranks, and at national zoom those
 # 4,000-odd cargo, business and GA aircraft are most of what makes the map
@@ -27,15 +36,81 @@ DEFAULT_AIRLINES = ['American Airlines', 'Delta Air Lines', 'United Airlines',
 
 
 
-@st.cache_data(ttl=25, show_spinner=False)
-def _load(bucket):
-    """Live states, re-read at most once per refresh window.
+@st.cache_resource(show_spinner=False)
+def _feed():
+    """The latest live positions, one copy per server, shared by every viewer.
 
-    `bucket` is a coarsened clock the body never looks at: it changes only when
-    the window has rolled over, and that is what expires the entry. The TTL
-    underneath is a floor, so two viewers cannot double the credit spend.
+    A full read takes up to a minute, so nobody should wait for one except the
+    very first viewer (or someone who asks with the Refresh button). Everyone
+    else is shown the copy in here straight away, and a stale copy is replaced
+    by a read in a background thread (_start_read) while the old one stays on
+    screen. Only one read runs at a time, however many viewers there are.
     """
-    return live_flights.fetch_live_flights()
+    return {'df': None, 'at': 0.0, 'error': None, 'busy': False,
+            'lock': threading.Lock()}
+
+
+def _read_into(feed):
+    try:
+        df = live_flights.fetch_live_flights()
+        with feed['lock']:
+            feed['df'], feed['at'], feed['error'] = df, time.time(), None
+    except Exception as err:          # kept for the panel to report
+        logger.exception('Live read failed')
+        with feed['lock']:
+            feed['error'] = err
+    finally:
+        with feed['lock']:
+            feed['busy'] = False
+
+
+def _start_read(feed):
+    """Start a background read unless one is already running."""
+    with feed['lock']:
+        if feed['busy']:
+            return
+        feed['busy'] = True
+    threading.Thread(target=_read_into, args=(feed,), name='live-read',
+                     daemon=True).start()
+
+
+def _positions(max_age=None, force=False):
+    """(frame, read time, refreshing?, last error) for the panel.
+
+    Blocks only when there is nothing to show yet or `force` asks for a fresh
+    read; otherwise returns the shared copy at once, starting a background
+    read first if it is older than `max_age` seconds. Raises the read's error
+    when there is still nothing to show afterwards.
+    """
+    feed = _feed()
+    if force or feed['df'] is None:
+        _start_read(feed)
+        with st.spinner('Reading live positions — a fresh read takes up to a '
+                        'minute. After this the map shows instantly.'):
+            deadline = time.time() + 180
+            while feed['busy'] and time.time() < deadline:
+                time.sleep(0.5)
+        if feed['df'] is None:
+            raise feed['error'] or requests.Timeout('the live read did not finish')
+    elif max_age and time.time() - feed['at'] > max_age:
+        _start_read(feed)
+    return feed['df'], feed['at'], feed['busy'], feed['error']
+
+
+def _ago(at):
+    mins = int((time.time() - at) // 60)
+    return 'just now' if mins < 1 else f'{mins} min ago'
+
+
+def _credits(df):
+    """Linked names of the networks this read came from. adsb.fi's terms ask
+    for exactly this: a citation with a link to its home page."""
+    names = sorted(df['source'].dropna().unique()) if 'source' in df else []
+    links = [f'<a href="{live_flights.SOURCE_HOMES.get(n, "#")}">{n}</a>'
+             for n in names]
+    if not links:
+        return 'community ADS-B receivers'
+    return ' and '.join(links) + ' volunteer receivers'
 
 
 def _tile(label, value, sub=''):
@@ -72,7 +147,11 @@ def render(mode=None, key='live'):
                  'because one view holding Alaska, Hawaii and Florida leaves '
                  'the lower 48 too small to read.')
     with c1:
-        every = st.selectbox('Auto-refresh', list(REFRESH), index=1,
+        every = st.selectbox('Auto-refresh', list(REFRESH), index=0,
+                             help='Off keeps the positions until you press '
+                                  'Refresh. On a timer, new positions are '
+                                  'read in the background and appear at the '
+                                  'next tick; the map never waits for them.',
                              key=f'{key}_every')
     with c2:
         # Off by default: at a few minutes the line is short enough to read as
@@ -103,45 +182,53 @@ def render(mode=None, key='live'):
     def panel():
         # A fragment reruns only itself, so the controls above do not flicker
         # every interval and the rest of the app is not recomputed.
-        window = interval or 300
+        force = st.button('Refresh positions', key=f'{key}_refresh',
+                          help='Read new positions now. Takes up to a minute; '
+                               'everyone viewing the app gets the new read.')
+        read_at, refreshing, stale_error = 0.0, False, None
         try:
-            df = _load(int(time.time()) // window)
+            df, read_at, refreshing, stale_error = _positions(interval, force)
         except requests.HTTPError as err:
             code = err.response.status_code if err.response is not None else None
+            logger.exception('Live feed failed with HTTP %s', code)
             if code == 429:
-                anon, keyed = live_flights.daily_budget()
-                st.error(
-                    f'OpenSky is rate-limiting this address (429). Anonymous '
-                    f'reads are budgeted per IP -- about {anon} a day for '
-                    f'this map, shared by everyone on the same network -- '
-                    f'and they are spent; the allowance refills on a rolling '
-                    f'window. An API client raises it to about {keyed:,} a '
-                    f'day and counts against the account instead: set '
-                    f'OPENSKY_CLIENT_ID / OPENSKY_CLIENT_SECRET.')
+                st.error('The live-traffic feeds are rate-limiting this server '
+                         '(HTTP 429). The map will try again at the next '
+                         'refresh.')
             else:
-                st.error(f'OpenSky returned HTTP {code}.')
-            return
+                st.error(f'The live-traffic feeds returned HTTP {code}.')
+            df = None
         except (requests.ConnectTimeout, requests.ConnectionError):
-            # No answer at all, as opposed to a refusal. Locally that is the
-            # network; on a deployed host it is usually the other end
-            # declining the whole address range, which no amount of retrying
-            # or authenticating gets around.
+            logger.exception('Live feed failed: no connection')
+            # No answer at all, as opposed to a refusal: either the networks
+            # are down or they are declining this host's address range.
             st.warning(
-                'Could not open a connection to OpenSky, so the live map has '
-                'nothing to draw. Everything else on this page still works — '
-                'it is the only view that needs a live feed. If this is the '
-                'deployed site and it keeps happening, OpenSky is most likely '
-                'refusing the host rather than being down; it generally works '
-                'from a laptop.')
-            return
+                'Could not open a connection to the live-traffic feeds, so the '
+                'map has nothing to draw. Everything else on this page still '
+                'works — it is the only view that needs a live feed.')
+            df = None
         except requests.RequestException as err:
-            st.error(f'Could not reach OpenSky ({type(err).__name__}). '
-                     'This panel is the one part of the app that needs '
-                     'a live connection.')
+            logger.exception('Live feed failed')
+            st.error(f'Could not read the live-traffic feeds '
+                     f'({type(err).__name__}). This panel is the one part of '
+                     'the app that needs a live connection.')
+            df = None
+
+        if df is None:
+            # The FAA strip has its own feed, so it still shows without live
+            # positions -- only its "on approach" counts need them.
+            st.write('')
+            delay_now.render(None, mode)
             return
 
+        if stale_error is not None:
+            # A refresh failed but an older read is still here: show it, and
+            # say how old it is rather than hiding the failure.
+            st.caption(f'The last refresh failed ({type(stale_error).__name__}); '
+                       f'showing positions read {_ago(read_at)}.')
+
         if df.empty:
-            st.warning('OpenSky answered but reported no aircraft in the box.')
+            st.warning('The live feeds answered but reported no aircraft.')
             return
 
         if region != live_flights.ALL_REGIONS:
@@ -176,14 +263,15 @@ def render(mode=None, key='live'):
                 if trail else '')
             st.markdown(
                 f'<div class="legend-note">{len(view):,} aircraft drawn · read '
-                f'at {time.strftime("%I:%M:%S %p", time.localtime())} · '
+                f'{_ago(read_at)}'
+                f'{" (new positions loading in the background)" if refreshing else ""} · '
                 f'{"refreshing every " + every.lower() if interval else "auto-refresh off"}'
-                f' · {trail_note}Positions from the '
-                '<a href="https://opensky-network.org/">OpenSky Network</a>.</div>',
+                f' · {trail_note}Positions from {_credits(df)}.</div>',
                 unsafe_allow_html=True)
 
-        # --- FAA delay strip (removable: delete these two lines and
-        # packages/delay_now.py + packages/faa_status.py) -------------------
+        # --- FAA delay strip (removable: delete these two lines, the
+        # delay_now.render(None, ...) call above, and packages/delay_now.py +
+        # packages/faa_status.py) -------------------------------------------
         st.write('')
         delay_now.render(df, mode)
 

@@ -43,7 +43,11 @@ def load_airport_coordinates():
 @st.cache_data(ttl=600)
 def load_current_weather(airport='IND', mode='light'):
     current = get_weather(airport, mode)
-
+    # Only a complete reading counts. get_weather used to return a dict with
+    # just the coordinates on a failed request, and the page indexes
+    # ['temperature'] unguarded.
+    if not current or 'temperature' not in current:
+        return None
     return current
 
 
@@ -256,7 +260,7 @@ with tab3:
             weather_icon = f'{current_weather['weather_icon']}'
         else:
             weather_label = f'No weather data available for {labels[airport]}'
-            temperature, weather_code = '--'
+            temperature = weather_code = '--'
             weather_icon = ''
 
         st.markdown(

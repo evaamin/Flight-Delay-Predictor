@@ -1,6 +1,10 @@
 import json
+import logging
+
 import requests
 from packages import theme
+
+logger = logging.getLogger(__name__)
 
 def get_weather_code(code, mode='light'):
     weather_codes = {
@@ -44,7 +48,12 @@ def get_weather(airport, mode='light'):
     long = airport.at[0, 'longitude_deg']
     weather = {'latitude': lat,
                'longitude': long}
-    res = requests.get('https://api.open-meteo.com/v1/forecast?latitude=' + str(lat) + '&longitude=' + str(long) + '&current=temperature_2m,precipitation,rain,showers,snowfall,weather_code,wind_gusts_10m&wind_speed_unit=mph&temperature_unit=fahrenheit&precipitation_unit=inch')
+    try:
+        res = requests.get('https://api.open-meteo.com/v1/forecast?latitude=' + str(lat) + '&longitude=' + str(long) + '&current=temperature_2m,precipitation,rain,showers,snowfall,weather_code,wind_gusts_10m&wind_speed_unit=mph&temperature_unit=fahrenheit&precipitation_unit=inch',
+                           timeout=(5, 10))
+    except requests.RequestException:
+        logger.exception('Open-Meteo request failed')
+        return None
     if res.status_code == 200:
         j = json.loads(res.text)
         current = j['current']
@@ -59,5 +68,9 @@ def get_weather(airport, mode='light'):
         weather['wind_gusts'] = current['wind_gusts_10m']
         return weather
     else:
-        return weather
+        # Callers treat None as "no weather"; a dict with only the
+        # coordinates in it used to crash app.py on weather['temperature'].
+        logger.warning('Open-Meteo returned HTTP %s: %s',
+                       res.status_code, res.text[:200])
+        return None
     

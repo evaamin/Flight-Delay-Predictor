@@ -1,7 +1,7 @@
 """Live delay programs from the FAA's National Airspace System status feed.
 
 The second live source in the project, and the one that actually knows about
-delays. OpenSky says where aircraft are; this says which airports the FAA is
+delays. The ADS-B feed says where aircraft are; this says which airports the FAA is
 currently metering, and why. Together with the historical BTS table that gives
 three readings of the same airport: what it does on an average day, what the
 FAA is doing about it right now, and who is in the air near it.
